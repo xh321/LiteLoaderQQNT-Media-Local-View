@@ -355,9 +355,15 @@ export async function onSettingWindowCreated(view) {
   view.appendChild(node2);
 }
 
+// 防重：renderer 可能被多个窗口加载，保证 onLoad 副作用只执行一次
+var __localViewLoaded = false;
+
 onLoad();
 
 async function onLoad() {
+  if (__localViewLoaded) return;
+  __localViewLoaded = true;
+
   var observerRendering = false;
   const observer = new MutationObserver(async (mutationsList) => {
     for (let mutation of mutationsList) {
@@ -401,4 +407,80 @@ async function onLoad() {
       };
     }
   }
+
+  function srcToLocalPath(src) {
+    if (!src) return null;
+    var raw = src;
+    var q = raw.indexOf("?");
+    if (q != -1) raw = raw.substring(0, q);
+    if (raw.indexOf("appimg://") === 0) raw = raw.substring("appimg://".length);
+    else if (raw.indexOf("appvid://") === 0) raw = raw.substring("appvid://".length);
+    else if (raw.indexOf("file://") === 0) raw = raw.substring("file://".length);
+    else if (/^(http|https|blob|data):/.test(raw)) return null;
+    try { raw = decodeURIComponent(raw); } catch (e) {}
+    raw = raw.replace(/^\/+/g, "");
+    return raw;
+  }
+
+  var lastOpenedPath = null;
+  var lastOpenedTime = 0;
+
+  document.addEventListener(
+    "dblclick",
+    (event) => {
+      var el = event.target;
+      var imgEl = null;
+      var cur = el;
+      while (cur && cur !== document) {
+        if (cur.tagName === "IMG" && /image-content/.test(cur.className)) {
+          imgEl = cur;
+          break;
+        }
+        if (cur.tagName === "IMG") { imgEl = cur; break; }
+        cur = cur.parentElement;
+      }
+      if (!imgEl) return;
+
+      var src = imgEl.currentSrc || imgEl.src || imgEl.getAttribute("src");
+      var localPath = srcToLocalPath(src);
+      if (!localPath) return;
+
+      if (/\\Video\\Thumb|Video[\\/]Thumb/.test(localPath)) {
+        return;
+      }
+
+      // 只拦截真正的图片消息：祖先链含 pic-element（聊天图片消息）
+      // 或 record-media-（聊天记录面板里的图片）。
+      // 表情包/贴纸（sticker 容器）和引用消息里的图片（reply 容器）不拦截。
+      var ancEl = imgEl.parentElement;
+      var isPicMsg = false;
+      while (ancEl && ancEl !== document) {
+        var cls = ancEl.className || "";
+        if (/sticker/.test(cls)) {
+          return;
+        }
+        if (/reply/.test(cls)) {
+          return;
+        }
+        if (/pic-element/.test(cls) || /record-media-/.test(cls)) {
+          isPicMsg = true;
+        }
+        ancEl = ancEl.parentElement;
+      }
+      if (!isPicMsg) {
+        return;
+      }
+
+      var now = Date.now();
+      if (localPath === lastOpenedPath && now - lastOpenedTime < 150) return;
+      lastOpenedPath = localPath;
+      lastOpenedTime = now;
+
+      // 方案B：不 preventDefault，让 QQ 原生的双击流程继续，从而触发它下载 Ori 原图。
+      // 随后 openLocal 会轮询等待原图下载完成后用系统查看器打开原图；
+      // QQ 自己弹出的 image-viewer 窗口由 main 侧的兜底逻辑透明化并关闭，不留空壳。
+      window.media_local_view.openLocal(localPath);
+    },
+    true
+  );
 }
